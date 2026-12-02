@@ -1,70 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# --- Configurable paths ---
-REPO_DIR="/StratosphereLinuxIPS"
-APT_DEPS_FILE="/data/slips-apt-dependencies-small.txt"
-PY_DEPS_FILE="/data/slips-requirements-small.txt"
+slips_commit=e7b9dbad9fbe134a99f53330a2d744b7c4a99a12
+kit=/opt/slips-classroom
+patch="${1:?Usage: install-slips.sh <classroom patch>}"
+checkout="$(mktemp -d)"
+trap 'rm -rf -- "$checkout"' EXIT
 
-# --- Sanity checks ---
-if [ ! -f "$APT_DEPS_FILE" ]; then
-  echo "ERROR: APT dependencies file not found: $APT_DEPS_FILE" >&2
-  exit 1
-fi
+mkdir -p "$kit/src" "$kit/runs"
+git -C "$checkout" init -q
+git -C "$checkout" fetch -q --depth=1 \
+    https://github.com/stratosphereips/StratosphereLinuxIPS.git "$slips_commit"
+test "$(git -C "$checkout" rev-parse FETCH_HEAD)" = "$slips_commit"
 
-if [ ! -f "$PY_DEPS_FILE" ]; then
-  echo "ERROR: Python requirements file not found: $PY_DEPS_FILE" >&2
-  exit 1
-fi
+cd "$kit/src"
+git -C "$checkout" archive FETCH_HEAD | python3 -c \
+    'import sys, tarfile; tarfile.open(fileobj=sys.stdin.buffer, mode="r|").extractall(filter="data")'
+git apply --no-index "$patch"
 
-# --- 1. Shallow clone Slips repo (if not already present) ---
-if [ ! -d "$REPO_DIR/.git" ]; then
-  echo "[*] Cloning StratosphereLinuxIPS into $REPO_DIR..."
-  git clone --depth 1 https://github.com/stratosphereips/StratosphereLinuxIPS "$REPO_DIR"
-else
-  echo "[*] $REPO_DIR already exists, skipping clone."
-fi
-
-cd "$REPO_DIR"
-
-# --- 2. Add Zeek APT repo & install Zeek ---
-if [ ! -f /etc/apt/sources.list.d/security:zeek.list ]; then
-  echo "[*] Adding Zeek APT repository..."
-  echo 'deb https://download.opensuse.org/repositories/security:/zeek/xUbuntu_22.04/ /' \
-    > /etc/apt/sources.list.d/security:zeek.list
-
-  curl -fsSL \
-    https://download.opensuse.org/repositories/security:zeek/xUbuntu_22.04/Release.key \
-    | gpg --dearmor > /etc/apt/trusted.gpg.d/security_zeek.gpg
-else
-  echo "[*] Zeek APT repository already configured, skipping."
-fi
-
-echo "[*] Updating APT cache..."
-export DEBIAN_FRONTEND=noninteractive
-apt-get update
-
-echo "[*] Installing Zeek..."
-apt-get install -y zeek-8.0
-
-# --- 3. Install Linux dependencies from your small list ---
-echo "[*] Installing additional APT dependencies from $APT_DEPS_FILE..."
-xargs -a "$APT_DEPS_FILE" apt-get install -y --no-install-recommends
-
-# --- 4. Python venv + requirements ---
-if [ ! -d "venv" ]; then
-  echo "[*] Creating Python virtual environment..."
-  python3 -m venv venv
-else
-  echo "[*] venv already exists, reusing."
-fi
-
-echo "[*] Activating venv and installing Python dependencies..."
-# shellcheck disable=SC1091
-source venv/bin/activate
-
-python3 -m pip install --upgrade pip
-python3 -m pip install -r "$PY_DEPS_FILE"
-
-echo "[✔] Slips installation completed."
-
+sed -e 's/^  analysis_direction: out$/  analysis_direction: all/' \
+    -e 's/^  enable_online_whitelist: True$/  enable_online_whitelist: False/' \
+    config/slips.yaml > "$kit/pcap.yaml"
+sed -e "s|^  pcapfilter: ''$|  pcapfilter: 'arp or (ip and net 172.20.0.0/16)'|" \
+    -e 's/^   listen_port: 6668$/   listen_port: 16668/' \
+    -e 's/^   rendezvous: slips$/   rendezvous: slips-classroom/' \
+    "$kit/pcap.yaml" > "$kit/live.yaml"

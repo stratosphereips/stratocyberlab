@@ -10,7 +10,7 @@ services:
     deploy:
       resources:
         limits:
-          cpus: '0.7'
+          cpus: '1.5'
           memory: 8g
     stdin_open: true
     networks:
