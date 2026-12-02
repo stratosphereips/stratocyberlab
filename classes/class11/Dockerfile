@@ -44,6 +44,7 @@ RUN mkdir -p /run/sshd /root/.ssh \
     && ln -s /opt/slips-classroom/src /StratosphereLinuxIPS \
     && echo "PS1='\[\e[92m\]\u\[\e[0m\]@\[\e[94m\]\h\[\e[0m\]:\[\e[35m\]\w\[\e[0m\]# '" >> /root/.bashrc \
     && echo "export LC_CTYPE=C.UTF-8" >> /root/.bashrc \
+    && echo 'export PATH=$PATH:/usr/local/zeek/bin' >> /root/.bashrc \
     && echo "root:admin" | chpasswd
 
 ENTRYPOINT []
