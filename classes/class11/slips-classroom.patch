@@ -1,0 +1,284 @@
+--- a/slips.py
++++ b/slips.py
+@@ -26,12 +26,13 @@
+ import sys
+ import warnings
+
+-# Must be set before importing anything from Slips: class-level locks and
+-# shared values (e.g. in Output) are created at import time, and only
+-# spawn-style ones can be reopened by a spawned child. Children get only
+-# picklable config and build their own resources, so every OS uses the same
+-# start method.
+-multiprocessing.set_start_method("spawn", force=True)
++# Use the same multiprocessing context for the parent and its workers.
++# Configure it before loading Slips so shared locks and queues use that context.
++multiprocessing.set_forkserver_preload([
++    "redis", "yaml", "requests", "jsonschema", "psutil", "tldextract",
++    "dns.resolver", "validators", "httpx", "slips_files.common.slips_utils",
++])
++multiprocessing.set_start_method("forkserver", force=True)
+
+ # this import has to come after set_start_method() above
+ from managers.process_manager.instance_control import (  # noqa: E402
+--- a/managers/process_manager/module_loading_mixin.py
++++ b/managers/process_manager/module_loading_mixin.py
+@@ -261,7 +261,7 @@
+         )
+         worker_count = (
+             2 * LITE_LIVE_WORKERS_PER_STAGE
+-            if self.main.conf.lite_live is True
++            if self.main.conf.run_profile == "lite"
+             else NUM_INITIAL_PROFILER_WORKERS
+             + DEFAULT_EVIDENCE_HANDLER_WORKERS
+         )
+--- a/managers/redis_manager.py
++++ b/managers/redis_manager.py
+@@ -511,7 +511,7 @@
+         return self.end_port
+
+     def start_redis_cache_if_not_running(
+-        self, redis_port=DEFAULT_REDIS_PORT
++        self, redis_port=64212
+     ) -> bool:
+         """
+         Check if we have redis-server running (this is the cache db it should
+@@ -567,7 +567,7 @@
+     def clear_redis_cache_database(
+         self,
+         redis_host=LOCALHOST_HOSTNAME,
+-        redis_port=DEFAULT_REDIS_PORT,
++        redis_port=64212,
+     ) -> bool:
+         """
+         Clear cache database
+--- a/modules/p2p_trust/p2p_trust.py
++++ b/modules/p2p_trust/p2p_trust.py
+@@ -1161,7 +1161,7 @@
+         """
+         params = {
+             "-port": str(self.port),
+-            "-host": "0.0.0.0",
++            "-host": self.host,
+             "-rendezvous": self.rendezvous,
+             "-key-file": self.pigeon_key_file,
+             "-peerstore-file": "pigeon.peerstore.json",
+--- a/modules/web_interface/server.py
++++ b/modules/web_interface/server.py
+@@ -302,7 +302,7 @@
+         redis_port: int,
+         output_dir: str,
+         host_profiles_path: str = "permanent/host_profiles/hosts.sqlite",
+-        cache_redis_port: int = 6379,
++        cache_redis_port: int = 64212,
+         saved_view: bool = False,
+         permanent_dir: str = "permanent",
+     ) -> None:
+--- a/slips_files/common/parsers/run_profiles.py
++++ b/slips_files/common/parsers/run_profiles.py
+@@ -80,7 +80,6 @@
+     beaconing = config.get(Modules.BEACONING.value) or {}
+     overrides = {
+         "modules": {"disable": sorted(disabled)},
+-        "parameters": {"analysis_direction": "out"},
+         "update": {"auto_update_slips": False},
+         "web_interface": {"enabled": False},
+         "global_p2p": {"use_global_p2p": False},
+--- a/slips_files/core/database/redis_db/database.py
++++ b/slips_files/core/database/redis_db/database.py
+@@ -553,8 +553,8 @@
+             try:
+                 # db 0 changes everytime we run slips
+                 cls.r = cls._connect(cls.redis_port, 0)
+-                # port 6379 db 0 is cache, delete it using -cc flag
+-                cls.rcache = cls._connect(6379, 1)
++                # Keep cached threat intelligence on the classroom kit's Redis server.
++                cls.rcache = cls._connect(64212, 1)
+
+                 # the connection to redis is only established
+                 # when you try to execute a command on the server.
+--- a/slips_files/core/evidence_handler.py
++++ b/slips_files/core/evidence_handler.py
+@@ -408,7 +408,7 @@
+             self.print(f"Using threshold: {green(self.detection_threshold)}")
+         count = (
+             LITE_LIVE_WORKERS_PER_STAGE
+-            if self.conf.lite_live is True
++            if self.conf.run_profile == "lite"
+             else DEFAULT_EVIDENCE_HANDLER_WORKERS
+         )
+         for worker_id in range(count):
+--- a/slips_files/core/helpers/checker.py
++++ b/slips_files/core/helpers/checker.py
+@@ -302,7 +302,7 @@
+         del_slips_blocking_chain()
+
+     def clear_redis_cache(self):
+-        redis_cache_default_server_port = 6379
++        redis_cache_default_server_port = 64212
+         redis_cache_server_pid = self.main.redis_man.get_pid_of_redis_server(
+             redis_cache_default_server_port
+         )
+--- a/slips_files/core/output.py
++++ b/slips_files/core/output.py
+@@ -37,53 +37,9 @@
+     """
+
+     name = "output"
+-    _SHARED_STATE = (
+-        "slips_logfile_lock",
+-        "errors_logfile_lock",
+-        "cli_lock",
+-        "_cli_has_dangling_line",
+-        # defined below, see begin_startup_announcements()
+-        "_startup_queue",
+-        "_startup_in_progress",
+-        "_startup_queue_lock",
+-        "_startup_deadline",
+-        "_startup_queued",
+-    )
+-    # While slips' processes/modules are still announcing their startup
+-    # (see begin_startup_announcements()), every OTHER printed message
+-    # is held here instead of going straight to the cli/logfiles, so it
+-    # can't land in the middle of the startup progress report and break
+-    # up its lines. Nothing is delayed except the printing itself - the
+-    # code that queued the message keeps running normally. Queued
+-    # messages are flushed, in the order they arrived, as soon as the
+-    # last process/module announces itself.
+-    _startup_queue = multiprocessing.Queue()
+-    _startup_in_progress = multiprocessing.Value("b", False)
+-    _startup_queue_lock = multiprocessing.Lock()
+-    # monotonic-clock deadline after which queued messages are
+-    # force-flushed even if the expected total was never reached - a
+-    # safety net for the case where a module dies/errors out before
+-    # announcing itself, which would otherwise stall all cli/logfile
+-    # output for the rest of the run
+-    _startup_deadline = multiprocessing.Value("d", 0.0)
+-    # Each run explicitly shares its logger locks and startup queue with children.
+     STARTUP_QUEUE_TIMEOUT_SECS = 120
+     # max time a flush may take to read every queued message
+     STARTUP_FLUSH_TIMEOUT_SECS = 10
+-
+-    def __getstate__(self) -> dict:
+-        """
+-        Carry the shared locks to a spawned child.
+-        Class attributes are not pickled, so without this, the child would
+-        create its own locks and theyd be useless :D
+-        """
+-        state = self.__dict__.copy()
+-        for name in self._SHARED_STATE:
+-            state[name] = getattr(self, name)
+-        return state
+-
+-    def __setstate__(self, state: dict) -> None:
+-        self.__dict__.update(state)
+
+     def __init__(
+         self,
+@@ -97,17 +53,9 @@
+         slips_args=None,
+     ):
+         super().__init__()
+-        # Instance attributes travel with the logger under spawn/forkserver.
+-        # Class attributes alone would be recreated independently in children.
+-
+-        # Output is instantiated once in the main process and handed to every
+-        # child process. These multiprocessing locks are sent along with it
+-        # (see __getstate__) so they actually serialize writes to the shared
+-        # stdout/logfiles across processes. threading.Lock() would not do
+-        # that, since each process gets its own independent copy of it,
+-        # letting concurrent prints from different processes interleave
+-        # and corrupt each other's output (e.g. a partial in-place \r update
+-        # from one process landing in the middle of another process' line).
++        # Instance attributes carry the parent's locks and queue to workers.
++        # Import-time allocations in forkserver children lose their cleanup
++        # callbacks when multiprocessing initializes the worker.
+         self.slips_logfile_lock = multiprocessing.Lock()
+         self.errors_logfile_lock = multiprocessing.Lock()
+         self.cli_lock = multiprocessing.Lock()
+@@ -117,6 +65,7 @@
+         # printing a normal line first closes it out with a newline instead
+         # of overwriting/merging with it.
+         self._cli_has_dangling_line = multiprocessing.Value("b", False)
++        # Hold ordinary messages until startup announcements finish or time out.
+         self._startup_queue = multiprocessing.Queue()
+         self._startup_in_progress = multiprocessing.Value("b", False)
+         self._startup_queue_lock = multiprocessing.Lock()
+--- a/slips_files/core/worker_manager_mixin.py
++++ b/slips_files/core/worker_manager_mixin.py
+@@ -40,7 +40,7 @@
+         self.active_profiler_workers = 0
+         self.num_of_initial_profiler_workers = (
+             LITE_LIVE_WORKERS_PER_STAGE
+-            if self.conf.lite_live is True
++            if self.conf.run_profile == "lite"
+             else NUM_INITIAL_PROFILER_WORKERS
+         )
+         # max parallel profiler workers to start when high throughput is
+--- a/slips_files/core/input/zeek/utils/zeek_input_utils.py
++++ b/slips_files/core/input/zeek/utils/zeek_input_utils.py
+@@ -35,6 +35,7 @@
+         self.zeek_files: Dict[str, str] = {}
+         self.zeek_threads: List[threading.Thread] = []
+         self.zeek_pids: List[int] = []
++        self.pcap_zeek_finished: Optional[threading.Event] = None
+         self.zeek_processes = OwnedProcesses()
+         # is set by zeek_input_utils if slips is live updating and
+         # requesting to stop the zeek proc.
+@@ -234,6 +235,13 @@
+         return True
+
+     def reached_timeout(self) -> bool:
++        if self.pcap_zeek_finished is not None:
++            if not self.pcap_zeek_finished.is_set():
++                return False
++            # Give the file observer time to register logs flushed at EOF.
++            self.last_updated_file_time = datetime.datetime.now()
++            self.pcap_zeek_finished = None
++
+         # If we don't have any cached lines to send,
+         # it may mean that new lines are not arriving. Check
+         if not self.cache_lines:
+@@ -644,15 +652,17 @@
+                 zeek_logs_dir, pcap_or_interface, tcpdump_filter
+             )
+             if zeek and not self.args.interface:
+-                # zeek is very fast, it can start and finish analyzing
+-                # files in seconds, by the time slips checks
+-                # _did_zeek_startup_successfully zeek would have alreadu finished!
+-                # this is why we only check successfull startup when
+-                # analyzing interface.
+-                # when analyzing pcaps, we just start zeek and wait for it
+-                # to finish or wait for slips to timeout if zeek didn't
+-                # finish (check bro_timeout in pcap_input for more details)
++                # Offline logs may be buffered until Zeek finishes the capture.
++                finished = self.pcap_zeek_finished = threading.Event()
+                 startup_finished_event.set()
++                try:
++                    out, error = zeek.communicate()
++                    if zeek.returncode:
++                        self._handle_zeek_process_result(
++                            zeek, out, error, startup_status
++                        )
++                finally:
++                    finished.set()
+                 return
+
+             is_zeek_running = self._did_zeek_startup_successfully(zeek)
+--- a/slips_files/core/worker_manager_mixin.py
++++ b/slips_files/core/worker_manager_mixin.py
+@@ -43,9 +43,12 @@
+             if self.conf.run_profile == "lite"
+             else NUM_INITIAL_PROFILER_WORKERS
+         )
+-        # max parallel profiler workers to start when high throughput is
+-        # detected
+-        self.max_workers = 6
++        # Lite runs in the class container with a small CPU allocation.
++        self.max_workers = (
++            self.num_of_initial_profiler_workers
++            if self.conf.run_profile == "lite"
++            else 6
++        )
+         now = time.monotonic()
+         self.next_throughput_check_time = now + THROUGHPUT_CHECK_SECONDS
+         self.next_worker_decrease_check_time = now + FIVE_MINS
