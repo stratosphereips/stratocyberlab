@@ -20,9 +20,7 @@ services:
     stop_grace_period: 0s
     networks:
       playground-net:
-        ipv4_address: 172.20.0.103
         aliases:
-          - juiceshop
           - juiceshop1
           - juiceshop2
           - juiceshop3
@@ -35,7 +33,6 @@ services:
     stop_grace_period: 0s
     networks:
       playground-net:
-        ipv4_address: 172.20.0.104
         aliases:
           - protected-juiceshop
           - waf
@@ -43,7 +40,7 @@ services:
     depends_on:
       - juiceshop
     environment:
-      - CADDY_REVERSE_PROXY=juiceshop:3000
+      - CADDY_REVERSE_PROXY=juicynginx:3000
       - CORAZA_SECRULEENGINE=On
 
   nginx:
@@ -54,8 +51,8 @@ services:
     stop_grace_period: 0s
     networks:
       playground-net:
-        ipv4_address: 172.20.0.105
         aliases:
+          - juiceshop
           - juicynginx
           - class12.bsy
           - app.class12.bsy
@@ -75,7 +72,6 @@ services:
     stop_grace_period: 0s
     networks:
       playground-net:
-        ipv4_address: 172.20.0.140
         aliases:
           - nextapp
 
