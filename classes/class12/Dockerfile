@@ -59,7 +59,7 @@ RUN apt-get install -y \
 RUN ln -s $(which python3) /usr/local/bin/python
 # add bsy-clippy
 RUN pipx ensurepath && \
-    pipx install bsy-clippy==0.3.2
+    pipx install bsy-clippy==0.3.5
 
 FROM base AS pybuilder
 
