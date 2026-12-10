@@ -14,7 +14,7 @@ services:
           - class12
 
   juiceshop:
-    image: bkimminich/juice-shop
+    image: bkimminich/juice-shop:v20.5.0
     container_name: scl-class-12-juiceshop
     restart: unless-stopped
     stop_grace_period: 0s
