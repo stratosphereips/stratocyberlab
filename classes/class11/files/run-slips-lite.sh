@@ -10,6 +10,8 @@ if ! grep -Fq 'self, redis_port=64212' "$src/managers/redis_manager.py" ||
     exit 1
 fi
 
+source "$kit_root/activate.sh"
+
 mode="${1:-pcap}"
 case "$mode" in
     pcap)
@@ -28,12 +30,15 @@ case "$mode" in
         fi
         input_args=(-i "$2")
         ;;
+    -*)
+        cd "$src"
+        exec python3 -u slips.py "$@"
+        ;;
     *)
-        printf '%s\n' 'Run: ./run.sh pcap [file.pcap] or ./run.sh live <interface>' >&2
+        printf '%s\n' 'Run: slips pcap [file.pcap], slips live <interface>, or slips --help' >&2
         exit 2
         ;;
 esac
-source "$kit_root/activate.sh"
 cd "$src"
 output_dir="$(mktemp -d "$kit_root/runs/$mode.XXXXXXXX")"
 printf 'Slips classroom v5 (%s) · Redis cache 127.0.0.1:64212\n' "$mode"

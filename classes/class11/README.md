@@ -29,6 +29,18 @@ slips live eth0
 Both modes analyze both traffic directions. The Lite PCAP mode disables P2P.
 Live capture enables P2P. Slips chooses a free Redis analysis port automatically.
 
+## Manage Slips instances
+
+Run standard Slips options directly in the Class11 shell.
+
+```bash
+slips --list-instances
+slips --help
+```
+
+The `slips pcap` and `slips live` commands configure the classroom presets.
+Arguments beginning with `-` go directly to the Slips command-line parser.
+
 ## Dashboard
 
 From your Mac, use hackerlab as the SSH jump host to forward the class
